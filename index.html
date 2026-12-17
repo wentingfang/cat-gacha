@@ -1252,11 +1252,37 @@ nav button .badge{display:inline-block;min-width:18px;height:18px;line-height:16
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-  // ---------- 存档 ----------
+  // ---------- 存档（移动端兼容：localStorage 不可用时降级内存） ----------
   let storageOk = true;
-  const load = E.loadSave(window.localStorage);
-  const state = load.state;
-  storageOk = load.storageOk;
+  function memoryStore() {
+    const mem = {};
+    return {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; },
+    };
+  }
+  let store = null;
+  try {
+    store = window.localStorage;
+    store.setItem('__catgacha_probe__', '1');
+    store.removeItem('__catgacha_probe__');
+  } catch (e) {
+    store = memoryStore();
+    storageOk = false;
+  }
+  let load;
+  let state;
+  try {
+    load = E.loadSave(store);
+    state = load.state;
+    if (load.storageOk === false) storageOk = false;
+  } catch (e2) {
+    store = memoryStore();
+    storageOk = false;
+    load = E.loadSave(store);
+    state = load.state;
+  }
 
   let busy = false;          // 抽卡动画锁
   let lastPetTs = 0;
@@ -1276,27 +1302,31 @@ nav button .badge{display:inline-block;min-width:18px;height:18px;line-height:16
     let enabled = true;
     try { enabled = localStorage.getItem('cat-gacha-sound') !== '0'; } catch (e) {}
     function ensure() {
-      if (!ctx) {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return null;
-        ctx = new AC();
-      }
-      if (ctx.state === 'suspended') ctx.resume();
-      return ctx;
+      try {
+        if (!ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) return null;
+          ctx = new AC();
+        }
+        if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
+        return ctx;
+      } catch (e) { ctx = null; return null; }
     }
     function tone(freq, dur, type, vol, delay) {
-      const c = ensure();
-      if (!c || !enabled) return;
-      const t0 = c.currentTime + (delay || 0);
-      const o = c.createOscillator();
-      const g = c.createGain();
-      o.type = type || 'sine';
-      o.frequency.setValueAtTime(freq, t0);
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      o.connect(g); g.connect(c.destination);
-      o.start(t0); o.stop(t0 + dur + 0.05);
+      try {
+        const c = ensure();
+        if (!c || !enabled) return;
+        const t0 = c.currentTime + (delay || 0);
+        const o = c.createOscillator();
+        const g = c.createGain();
+        o.type = type || 'sine';
+        o.frequency.setValueAtTime(freq, t0);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        o.connect(g); g.connect(c.destination);
+        o.start(t0); o.stop(t0 + dur + 0.05);
+      } catch (e) { /* 音效失败不影响游戏 */ }
     }
     return {
       get enabled() { return enabled; },
@@ -1345,7 +1375,7 @@ nav button .badge{display:inline-block;min-width:18px;height:18px;line-height:16
 
   function save() {
     if (!storageOk) return;
-    E.persist(window.localStorage, state);
+    E.persist(store, state);
   }
 
   function fmtTime(ts) {
@@ -1992,7 +2022,7 @@ nav button .badge{display:inline-block;min-width:18px;height:18px;line-height:16
         $('#btn-reset').textContent = '再点一次确认！';
         setTimeout(() => { confirmCount = 0; $('#btn-reset').textContent = '重置存档'; }, 3000);
       } else {
-        localStorage.removeItem(E.SAVE_KEY);
+        store.removeItem(E.SAVE_KEY);
         location.reload();
       }
     });
@@ -2011,8 +2041,28 @@ nav button .badge{display:inline-block;min-width:18px;height:18px;line-height:16
     if (name === 'settings') renderSettings();
   }
 
+  // ---------- 错误兜底（手机上出问题能看见提示，方便反馈） ----------
+  function showFatal(msg) {
+    try {
+      if (document.getElementById('fatal-banner')) return;
+      const b = document.createElement('div');
+      b.id = 'fatal-banner';
+      b.className = 'banner';
+      b.style.cssText = 'background:#fff2f2;color:#b04a4a;border-bottom:2px solid #ffc9c9;z-index:999;';
+      b.textContent = '⚠️ ' + msg;
+      document.body.appendChild(b);
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (ev) {
+    showFatal('脚本出错：' + (ev.message || '未知') + '（可截图发给开发者）');
+  });
+
   // ---------- 启动 ----------
   function boot() {
+    try { bootMain(); } catch (e) { showFatal('启动出错：' + (e && e.message ? e.message : e)); }
+  }
+
+  function bootMain() {
     const deco = $('#deco');
     const items = ['💗', '✨', '🐾', '🧶', '⭐', '💮', '🍀', '💖'];
     deco.innerHTML = items.map((it, i) => {
